@@ -2,28 +2,61 @@ name: Build ARVONIA EXE
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
 
 jobs:
-  build:
+  build-windows:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Get repository files
+        uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - name: Extract project
+      - name: Prepare project
+        shell: pwsh
         run: |
-          Expand-Archive -Path ARVONIA-Windows-Builder-Mobile.zip -DestinationPath project
+          if (Test-Path "package.json") {
+            $project = (Get-Location).Path
+          } else {
+            $archive = Get-ChildItem -File -Filter "*.zip" | Select-Object -First 1
+            if (-not $archive) { throw "Upload the ARVONIA project ZIP to the repository root first." }
+            $project = Join-Path (Get-Location) "_arvonia_project"
+            New-Item -ItemType Directory -Force -Path $project | Out-Null
+            Expand-Archive -LiteralPath $archive.FullName -DestinationPath $project -Force
+            if (!(Test-Path (Join-Path $project "package.json"))) {
+              $nested = Get-ChildItem -Path $project -Recurse -Filter "package.json" | Select-Object -First 1
+              if (-not $nested) { throw "package.json was not found inside the uploaded ZIP." }
+              $project = $nested.Directory.FullName
+            }
+          }
+          "PROJECT_DIR=$project" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if (!(Test-Path (Join-Path $project "index.html"))) { throw "index.html is missing." }
+          if (!(Test-Path (Join-Path $project "build/icon.ico"))) { throw "build/icon.ico is missing." }
 
-      - name: Install
-        run: npm install --prefix project
+      - name: Install dependencies
+        shell: pwsh
+        run: npm install --no-audit --no-fund
+        working-directory: ${{ env.PROJECT_DIR }}
 
-      - name: Build EXE
-        run: npm --prefix project run build
+      - name: Build Windows applications
+        run: npm run build
+        working-directory: ${{ env.PROJECT_DIR }}
 
-      - uses: actions/upload-artifact@v4
+      - name: Upload EXE files
+        uses: actions/upload-artifact@v4
         with:
           name: ARVONIA-Windows-EXE
-          path: project/dist/*
+          path: |
+            ${{ env.PROJECT_DIR }}/dist/*.exe
+          if-no-files-found: error
+          retention-days: 14
